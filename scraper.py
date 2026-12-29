@@ -156,15 +156,15 @@ def parse_djinni_rss(t):
     return [job("Djinni", i.findtext("title"), "", i.findtext("link"), "", i.findtext("pubDate"), i.findtext("description"))
             for i in ET.fromstring(t.encode()).iter("item")]
 
+def posting_location(p):
+    loc = ld_places(p, "applicantLocationRequirements")
+    if p.get("jobLocationType") == "TELECOMMUTE":
+        return loc or "Worldwide"
+    return "On-site or hybrid: " + (ld_places(p, "jobLocation") or loc or "?")
+
 def parse_djinni_page(t):
-    out = []
-    for p in ld_postings(t):
-        loc = ld_places(p, "applicantLocationRequirements")
-        remote = p.get("jobLocationType") == "TELECOMMUTE"
-        out.append(job("Djinni", p["title"], (p.get("hiringOrganization") or {}).get("name"), p["url"],
-                       (loc or "Worldwide") if remote else "On-site or hybrid: " + (ld_places(p, "jobLocation") or loc or "?"),
-                       None, p.get("description")))
-    return out
+    return [job("Djinni", p["title"], (p.get("hiringOrganization") or {}).get("name"), p["url"], posting_location(p),
+                None, p.get("description")) for p in ld_postings(t)]
 
 def parse_staff(t):
     out = []
@@ -203,10 +203,6 @@ def parse_jobicy(t):
     return [job("Jobicy", j["jobTitle"], j["companyName"], j["url"], j.get("jobGeo"), j["pubDate"], j.get("jobDescription"))
             for j in json.loads(t).get("jobs", [])]
 
-def parse_remotive(t):
-    return [job("Remotive", j["title"], j["company_name"], j["url"], j.get("candidate_required_location"),
-                j["publication_date"], j.get("description"), " ".join(j.get("tags") or [])) for j in json.loads(t)["jobs"]]
-
 def parse_remoteok(t):
     return [job("Remote OK", j["position"], j["company"], j["url"], j.get("location"), j["date"], j.get("description"),
                 " ".join(j.get("tags") or [])) for j in json.loads(t) if j.get("position")]
@@ -224,7 +220,6 @@ SOURCES = {
                    for x in ["", *CFG["remoteyeah_roles"]]],
     "wwr": [(fetch, WWR.format(x), parse_wwr) for x in CFG["wwr_categories"]],
     "jobicy": [(fetch, "https://jobicy.com/api/jobs?count=200&industry=engineering", parse_jobicy)],
-    "remotive": [(fetch, "https://remotive.com/api/remote-jobs?category=software-dev", parse_remotive)],
     "remoteok": [(fetch, "https://remoteok.com/api", parse_remoteok)],
 }
 SOURCES = {k: v for k, v in SOURCES.items() if k not in CFG.get("skip_sources", [])}
@@ -299,6 +294,29 @@ def notes(j):
         out.append("other stack in title")
     return "; ".join(out)
 
+DETAILS = {"RemoteYeah": 1.0, "Djinni": 1.0}   # boards whose lists lack dates or locations: seconds between job pages
+
+def add_details(jobs):
+    """Fill in date, location and text from the job pages of one board. Returns a problem or None."""
+    failed = 0
+    for n, j in enumerate(jobs):
+        if n:
+            time.sleep(DETAILS[j["source"]])
+        try:
+            found = ld_postings(fetch_page(j["url"]))
+        except FetchError as e:
+            failed += 1
+            if re.search(r"HTTP (401|403|429)|network settings|robots", str(e)) or failed == 3:
+                return f"{j['source']}: stopped opening job pages, {len(jobs) - n} left unchecked ({e})"
+            continue
+        if found:
+            p = found[0]
+            j["company"] = j["company"] or (p.get("hiringOrganization") or {}).get("name") or ""
+            j["body"] = text_of(p.get("description")) or j["body"]
+            j["posted"] = j["posted"] or when(p.get("datePosted"))
+            if not j["location"]:
+                j["location"] = posting_location(p)
+
 def dedupe(jobs):
     """Same company and title on several boards: keep the first, note the others."""
     by = {}
@@ -329,9 +347,21 @@ def cmd_search(a):
         fresh = [j for j in jobs if (a.all or j["url"] not in seen) and not (j["posted"] and j["posted"] < now - timedelta(days=a.days))]
         counts[n] = (len(jobs), len(fresh))
         for j in fresh:
-            g, why = judge(j)
-            j["why"] = why
+            g, j["why"] = judge(j)
             groups[g].append(j)
+    thin = {}
+    for j in groups["good"] + groups["check"]:
+        if j["source"] in DETAILS and not (j["posted"] and j["location"]):
+            thin.setdefault(j["source"], []).append(j)
+    with cf.ThreadPoolExecutor(8) as ex:
+        errors += [e for e in ex.map(add_details, thin.values()) if e]
+    for j in [j for js in thin.values() for j in js]:
+        old = next(g for g in groups if any(x is j for x in groups[g]))
+        g, j["why"] = judge(j)
+        if j["posted"] and j["posted"] < now - timedelta(days=a.days):
+            g, j["why"] = "no", "older than the search window"
+        groups[old] = [x for x in groups[old] if x is not j]
+        groups[g].append(j)
     for g in groups:
         groups[g] = dedupe(groups[g])
     LAST.write_text(json.dumps({"at": now.isoformat(), "jobs": groups}, default=str, ensure_ascii=False, indent=1))
@@ -397,10 +427,25 @@ def page_text(markup):
     lines = [re.sub(r"[ \t\xa0]+", " ", l).strip() for l in body.get_text().splitlines()]
     return "\n".join(out) + "\n\n" + re.sub(r"\n{3,}", "\n\n", "\n".join(l for l in lines if l not in ("-", "##"))).strip()
 
+NO_PAGES = {"himalayas.app"}   # refuses scripts on job pages, but its API sends the full posting
+
+def saved_text(url):
+    """The posting as the board's own API or feed sent it during the last search."""
+    for js in load(LAST, {"jobs": {}})["jobs"].values():
+        for j in js:
+            if clean_url(url) in [j["url"], *j.get("also", [])] and j["body"]:
+                return (f"Title: {j['title']}\nCompany: {j['company']}\nPosted: {j['posted']}\n"
+                        f"Location: {j['location']}\n(text from the last search)\n\n{j['body']}")
+
 def cmd_read(a):
     code = 0
     for u in a.urls:
         print(f"=== {u}")
+        if urllib.parse.urlsplit(u).hostname in NO_PAGES:
+            t = saved_text(u)
+            print(t[:a.max] if t else "NOT READ: this board refuses scripts on job pages, and the last search didn't return this job")
+            code = code if t else 1
+            continue
         try:
             t = page_text(fetch_page(u))
             print(t[:a.max] + ("\n[cut, use --max for more]" if len(t) > a.max else ""))

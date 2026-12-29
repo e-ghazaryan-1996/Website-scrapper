@@ -1,5 +1,6 @@
 import json, sys, unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import scraper as S
 
@@ -57,6 +58,20 @@ class Rules(unittest.TestCase):
         a, b = j(), {**j(), "url": "https://other.example/1"}
         r = S.dedupe([a, b])
         self.assertEqual((len(r), r[0]["also"]), (1, ["https://other.example/1"]))
+
+    def test_details_fill_gaps(self):
+        page = '<script type="application/ld+json">' + json.dumps({"@type": "JobPosting", "datePosted": "2026-10-01T00:00:00Z",
+               "jobLocationType": "TELECOMMUTE", "hiringOrganization": {"name": "Beta"}, "description": "Full text"}) + "</script>"
+        x = S.job("Djinni", "Dev", "", "https://djinni.co/jobs/1", "")
+        with mock.patch.object(S, "fetch_page", return_value=page):
+            self.assertIsNone(S.add_details([x]))
+        self.assertEqual((x["company"], x["location"], x["posted"].month, x["body"]), ("Beta", "Worldwide", 10, "Full text"))
+
+    def test_details_stop_when_refused(self):
+        xs = [S.job("RemoteYeah", "Dev", "", f"https://remoteyeah.com/jobs/{n}", "") for n in range(3)]
+        with mock.patch.object(S, "fetch_page", side_effect=S.FetchError("remoteyeah.com answered HTTP 403")) as f:
+            self.assertIn("3 left unchecked", S.add_details(xs))
+        self.assertEqual(f.call_count, 1)
 
     def test_robots(self):
         t = "User-agent: BadBot\nDisallow: /\n\nUser-agent: *\nDisallow: /*?\nAllow: /*?page=\nDisallow: /private\n"

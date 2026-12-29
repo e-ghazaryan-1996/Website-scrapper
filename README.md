@@ -1,13 +1,15 @@
 # Job board scraper
 
-Reads eight job boards directly and lists only new jobs that fit your filters. It uses no paid scraping service and no API keys.
+Reads seven job boards directly and lists only new jobs that fit your filters. It uses no paid scraping service and no API keys.
 
 | Source | How it is read |
 |---|---|
-| Himalayas, Jobicy, Remotive, Remote OK | public JSON API |
+| Himalayas, Jobicy, Remote OK | public JSON API |
 | We Work Remotely | public RSS feed |
 | Djinni | public RSS feed, plus the list page for company and location |
 | RemoteYeah, staff.am | public list pages |
+
+RemoteYeah's list has no dates and Djinni's feed often has no location, so `search` also opens the job pages of new candidates there. The first run takes a minute or two; later runs are quicker once you use `mark-seen`.
 
 ## Use
 
@@ -25,6 +27,9 @@ python3 -m unittest discover tests
 ## Limits
 
 - It doesn't run JavaScript. All the sources above send complete pages without it.
+- Himalayas refuses scripts on its job pages, so `read` shows the text its API sent in the last search.
+- Remotive is left out: its robots.txt disallows the API path and the public feed is small and old.
+- staff.am shows a closing date, not a posting date.
 - It doesn't read sites that forbid or block scraping, such as LinkedIn.
 - "Worldwide" labels on job boards are often wrong, so check the posting itself.
 
