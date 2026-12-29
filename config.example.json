@@ -14,7 +14,9 @@
   "back-end"
  ],
  "skip_sources": [
-  "staff.am"
+  "staff.am",
+  "hr.am",
+  "ijob.am"
  ],
  "role_titles": [
   "back.?end",
@@ -40,5 +42,39 @@
  ],
  "flag_phrases": [
   "\\b1\\d ?\\+? years"
+ ],
+ "home_cities": [
+  "Lisbon",
+  "Porto"
+ ],
+ "search_words": [
+  "python",
+  "backend"
+ ],
+ "web3_tags": [
+  "python"
+ ],
+ "builtin_country": [
+  "PRT"
+ ],
+ "greenhouse": [
+  "gitlab",
+  "canonical"
+ ],
+ "lever": [
+  "metabase"
+ ],
+ "ashby": [
+  "supabase"
+ ],
+ "career_pages": [
+  {
+   "company": "EPAM",
+   "url": "https://careers.epam.com/en/jobs/portugal",
+   "link": "/en/vacancy/"
+  }
+ ],
+ "skip_title_places": [
+  "\\b(US|USA|UK|LATAM)\\b"
  ]
 }

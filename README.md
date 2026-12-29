@@ -1,15 +1,15 @@
 # Job board scraper
 
-Reads seven job boards directly and lists only new jobs that fit your filters. It uses no paid scraping service and no API keys.
+Reads job boards, company job feeds and careers pages directly and lists only new jobs that fit your filters. It uses no paid scraping service and no API keys.
 
-| Source | How it is read |
+| Kind | Sources |
 |---|---|
-| Himalayas, Jobicy, Remote OK | public JSON API |
-| We Work Remotely | public RSS feed |
-| Djinni | public RSS feed, plus the list page for company and location |
-| RemoteYeah, staff.am | public list pages |
+| Public API or feed | Himalayas, Workable, Remote First Jobs, Jobicy, Remote OK, We Work Remotely, Working Nomads, Real Work From Anywhere, Crypto Jobs List, Djinni, Hacker News "Who is hiring?" |
+| Public list pages | RemoteYeah, DailyRemote, Web3 Career, Built In, and the Armenian boards staff.am, hr.am and iJob.am |
+| Company job feeds | any company on Greenhouse, Lever or Ashby: put its board name in the config |
+| Careers pages | any page that lists jobs as plain links: put its address and a pattern for job links in the config |
 
-RemoteYeah's list has no dates and Djinni's feed often has no location, so `search` also opens the job pages of new candidates there. The first run takes a minute or two; later runs are quicker once you use `mark-seen`.
+Some lists lack dates, locations or full text, so `search` also opens the pages of new candidates. A first run with many companies takes a few minutes; later runs are quicker once you use `mark-seen`.
 
 ## Use
 
@@ -26,11 +26,11 @@ python3 -m unittest discover tests
 
 ## Limits
 
-- It doesn't run JavaScript. All the sources above send complete pages without it.
+- It doesn't run JavaScript, so careers pages that build their list in the browser can't be read.
 - Himalayas refuses scripts on its job pages, so `read` shows the text its API sent in the last search.
 - Remotive is left out: its robots.txt disallows the API path and the public feed is small and old.
-- staff.am shows a closing date, not a posting date.
-- It doesn't read sites that forbid or block scraping, such as LinkedIn.
+- Some boards show no posting date. Their jobs are listed until you use `mark-seen`.
+- It doesn't read sites that forbid or block scraping, such as LinkedIn, Indeed, Glassdoor and hh.ru.
 - "Worldwide" labels on job boards are often wrong, so check the posting itself.
 
 ## Being a good guest
