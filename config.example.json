@@ -1,0 +1,44 @@
+{
+ "country": "Portugal",
+ "country_code": "PT",
+ "himalayas_queries": [
+  "python"
+ ],
+ "djinni_keywords": [
+  "Python"
+ ],
+ "remoteyeah_roles": [
+  "backend-engineer"
+ ],
+ "wwr_categories": [
+  "back-end"
+ ],
+ "skip_sources": [
+  "staff.am"
+ ],
+ "role_titles": [
+  "back.?end",
+  "python",
+  "software (engineer|developer)"
+ ],
+ "my_stack": [
+  "python",
+  "django",
+  "fastapi"
+ ],
+ "skip_titles": [
+  "devops",
+  "\\bqa\\b",
+  "manager",
+  "designer"
+ ],
+ "other_stacks": [
+  "\\bjava\\b",
+  "\\.net\\b",
+  "\\bphp\\b",
+  "ruby"
+ ],
+ "flag_phrases": [
+  "\\b1\\d ?\\+? years"
+ ]
+}

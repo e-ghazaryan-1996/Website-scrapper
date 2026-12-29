@@ -1,0 +1,5 @@
+config.json
+seen.json
+last-search.json
+__pycache__/
+RUN-NOTES.md
