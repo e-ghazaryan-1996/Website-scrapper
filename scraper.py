@@ -117,7 +117,8 @@ def when(v):
 
 def clean_url(u):
     p = urllib.parse.urlsplit(u)
-    return urllib.parse.urlunsplit((p.scheme, p.netloc.lower(), p.path.rstrip("/"), "", ""))
+    keep = [(k, v) for k, v in urllib.parse.parse_qsl(p.query) if k in ("id", "job_id", "gh_jid")]   # parameters that name the job
+    return urllib.parse.urlunsplit((p.scheme, p.netloc.lower(), p.path.rstrip("/"), urllib.parse.urlencode(keep), ""))
 
 def job(source, title, company, url, location, posted=None, body="", tags="", note="", local=False):
     return dict(source=source, title=" ".join(html.unescape(title).split()), company=html.unescape(company or "").strip(),
@@ -207,6 +208,159 @@ def parse_remoteok(t):
     return [job("Remote OK", j["position"], j["company"], j["url"], j.get("location"), j["date"], j.get("description"),
                 " ".join(j.get("tags") or [])) for j in json.loads(t) if j.get("position")]
 
+def parse_workable(t):
+    return [job("Workable", j["title"], (j.get("company") or {}).get("title"), j["url"],
+                ", ".join(x for x in j.get("locations") or [] if x != "TELECOMMUTE") if j.get("workplace") == "remote"
+                else "On-site or hybrid: " + ", ".join(j.get("locations") or ["?"]),
+                j["created"], j.get("description", "") + " " + (j.get("requirementsSection") or "")) for j in json.loads(t)["jobs"]]
+
+def parse_remotefirst(t):
+    return [job("Remote First Jobs", j["title"], j["company_name"], j["url"], ", ".join(j.get("locations") or []),
+                j["published_at"], j.get("description")) for j in json.loads(t)["jobs"]]
+
+def parse_nomads(t):
+    return [job("Working Nomads", j["title"], j["company_name"], j["url"], j.get("location"), j["pub_date"],
+                j.get("description"), j.get("tags")) for j in json.loads(t)]
+
+def rss_items(t):
+    t = re.sub(r"&(?!#?\w+;)", "&amp;", re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", t))
+    return ET.fromstring(t.encode()).iter("item")
+
+def parse_rwfa(t):
+    out = []
+    for i in rss_items(t):
+        title, _, company = (i.findtext("title") or "").rpartition(" at ")
+        out.append(job("Real Work From Anywhere", title or company, company if title else "", i.findtext("link"), "Worldwide",
+                       i.findtext("pubDate"), i.findtext("description")))
+    return out
+
+def parse_cryptojobs(t):
+    return [job("Crypto Jobs List", i.findtext("title"), i.findtext("{http://purl.org/dc/elements/1.1/}creator"), i.findtext("link"),
+                i.findtext("location"), i.findtext("pubDate"), i.findtext("description")) for i in rss_items(t)]
+
+def parse_web3(t):
+    out = []
+    for p in ld_postings(t):
+        company = (p.get("hiringOrganization") or {}).get("name")
+        page = next((a["href"] for a in BeautifulSoup(t, "lxml").select("a[href]")
+                     if re.search(r"/\d+$", a["href"]) and a.get_text(" ", strip=True) == p["title"]), None)
+        if page:
+            out.append(job("Web3 Career", p["title"], company, urllib.parse.urljoin("https://web3.career", page),
+                           posting_location(p), p.get("datePosted"), p.get("description")))
+    return out
+
+def ago(text):
+    m = re.search(r"(\d+|an?)\s*(min|hour|day|week|month)", text or "")
+    if not m:
+        return None
+    n = int(m[1]) if m[1].isdigit() else 1
+    return (datetime.now(UTC) - timedelta(minutes=n * {"min": 1, "hour": 60, "day": 1440, "week": 10080, "month": 43200}[m[2]])).isoformat()
+
+def parse_dailyremote(t):
+    out = []
+    for c in BeautifulSoup(t, "lxml").select("article.lst-card"):
+        a, pill, date = c.select_one(".lst-card__title a"), c.select_one(".lst-pill[title]"), c.select_one("[data-posted]")
+        if a:
+            out.append(job("DailyRemote", a.get_text(" ", strip=True), "", urllib.parse.urljoin("https://dailyremote.com", a["href"]),
+                           pill["title"] if pill else HOME, ago(date["data-posted"]) if date else None))
+    return out
+
+def parse_hn(t):
+    """Top-level comments of the monthly 'Who is hiring?' thread: Company | Role | Location | ..."""
+    out = []
+    for h in json.loads(t)["hits"]:
+        if h.get("parent_id") != h.get("story_id"):
+            continue
+        parts = [text_of(x) for x in re.split(r"<p>", h.get("comment_text") or "")[0].split("|")]
+        remote = next((x for x in parts if re.search(r"\bremote\b", x, re.I)), None)
+        role = next((x for x in parts[1:] if re.search(r"engineer|developer|full.?stack|front.?end|back.?end", x, re.I)), None)
+        if remote and role:
+            out.append(job("Hacker News", role[:120], parts[0][:60], f"https://news.ycombinator.com/item?id={h['objectID']}",
+                           remote[:120], h["created_at"], h["comment_text"]))
+    return out
+
+def parse_hram(t):
+    out = []
+    for c in BeautifulSoup(t, "lxml").select(".tile"):
+        a, g = c.select_one("a.tile__title"), lambda q: (c.select_one(q).get_text(" ", strip=True) if c.select_one(q) else "")
+        if a:
+            out.append(job("hr.am", a.get_text(" ", strip=True), g(".tile__company-name"), urllib.parse.urljoin("https://www.hr.am", a["href"]),
+                           g(".tile__locations") or HOME, note="listed " + g(".tile__dates"), local=HOME == "Armenia"))
+    return out
+
+def parse_ijob(t):
+    out = []
+    for c in BeautifulSoup(t, "lxml").select("li.job_listing"):
+        a, g = c.select_one("a[href]"), lambda q: (c.select_one(q).get_text(" ", strip=True) if c.select_one(q) else "")
+        title = g(".job_listing-title")
+        if a and title:
+            out.append(job("iJob.am", title, g(".job_listing-company strong") or g(".job_listing-company"), a["href"],
+                           g(".job_listing-location") or HOME, local=HOME == "Armenia"))
+    return out
+
+def parse_builtin(t):
+    out = []
+    for c in BeautifulSoup(t, "lxml").select('[data-id="job-card"]'):
+        a, co = c.select_one('a[data-id="job-card-title"]'), c.select_one('[data-id="company-title"]')
+        if a:
+            text = c.get_text(" ", strip=True)
+            out.append(job("Built In", a.get_text(" ", strip=True), co.get_text(" ", strip=True) if co else "",
+                           urllib.parse.urljoin("https://builtin.com", a["href"]), HOME, ago((re.search(r"(\d+|an?) \w+ ago", text, re.I) or [""])[0].lower())))
+    return out
+
+# Company job boards. Greenhouse, Lever and Ashby offer public job feeds for each company.
+
+def parse_greenhouse(t):
+    out = []
+    for j in json.loads(t)["jobs"]:
+        x = job("Greenhouse", j["title"], j.get("company_name"), j["absolute_url"], (j.get("location") or {}).get("name"),
+                j.get("first_published") or j.get("updated_at"))
+        out.append({**x, "id": j["id"]})
+    return out
+
+def on_board(board):
+    return lambda t: [{**j, "board": board} for j in parse_greenhouse(t)]
+
+def parse_lever(t):
+    out = []
+    for j in json.loads(t):
+        c = j.get("categories") or {}
+        loc = ", ".join(dict.fromkeys([c.get("location") or "", *(c.get("allLocations") or [])])).strip(", ")
+        remote = j.get("workplaceType") == "remote"
+        out.append(job("Lever", j["text"], "", j["hostedUrl"], loc if remote or re.search("remote", loc, re.I) else "On-site or hybrid: " + (loc or "?"),
+                       j["createdAt"] / 1000, j.get("descriptionPlain", "") + " " + " ".join(x.get("content", "") for x in j.get("lists") or [])))
+    return out
+
+def parse_ashby(t):
+    out = []
+    for j in json.loads(t)["jobs"]:
+        loc = ", ".join(dict.fromkeys([j.get("location") or "", *(x.get("location") or "" for x in j.get("secondaryLocations") or [])])).strip(", ")
+        out.append(job("Ashby", j["title"], "", j["jobUrl"], loc if j.get("isRemote") else "On-site or hybrid: " + (loc or "?"),
+                       j.get("publishedAt"), j.get("descriptionPlain") or j.get("descriptionHtml")))
+    return out
+
+def named(parse, company):
+    def run(t):
+        return [{**j, "company": j["company"] or company} for j in parse(t)]
+    return run
+
+def career_page(c):
+    """Any page that lists jobs as plain links. c: name, url, link (regex for job links), location."""
+    def run(t):
+        out = {}
+        for a in BeautifulSoup(t, "lxml").select("a[href]"):
+            u, title = urllib.parse.urljoin(c["url"], a["href"]), a.get_text(" ", strip=True)
+            if title and len(title) < 150 and re.search(c["link"], u):
+                out.setdefault(u, job(c.get("source", "Company site"), title, c.get("company", ""), u, c.get("location", HOME),
+                                      local=c.get("location", HOME) == HOME))
+        return list(out.values())
+    return run
+
+def fetch_hn(url):
+    hits = json.loads(fetch(url))["hits"]
+    story = next(h["objectID"] for h in hits if "who is hiring" in h["title"].lower())
+    return fetch(f"https://hn.algolia.com/api/v1/search_by_date?tags=comment,story_{story}&hitsPerPage=1000")
+
 HIM = "https://himalayas.app/jobs/api/search?country={}&sort=recent&q="
 RY = "https://remoteyeah.com/remote-{}jobs-in-{}"
 WWR = "https://weworkremotely.com/categories/remote-{}-programming-jobs.rss"
@@ -221,22 +375,41 @@ SOURCES = {
     "wwr": [(fetch, WWR.format(x), parse_wwr) for x in CFG["wwr_categories"]],
     "jobicy": [(fetch, "https://jobicy.com/api/jobs?count=200&industry=engineering", parse_jobicy)],
     "remoteok": [(fetch, "https://remoteok.com/api", parse_remoteok)],
+    "workable": [(fetch, f"https://jobs.workable.com/api/v1/jobs?location={urllib.parse.quote(CFG['country'])}&query=" + urllib.parse.quote(q), parse_workable)
+                 for q in CFG.get("search_words", [])],
+    "remotefirstjobs": [(fetch, "https://remotefirstjobs.com/api/search-jobs?query=" + urllib.parse.quote(q), parse_remotefirst)
+                        for q in CFG["himalayas_queries"]],
+    "workingnomads": [(fetch, "https://www.workingnomads.com/api/exposed_jobs/", parse_nomads)],
+    "realworkfromanywhere": [(fetch, "https://www.realworkfromanywhere.com/rss.xml", parse_rwfa)],
+    "cryptojobslist": [(fetch, "https://cryptojobslist.com/jobs.rss", parse_cryptojobs)],
+    "web3career": [(fetch_page, f"https://web3.career/{x}-jobs", parse_web3) for x in CFG.get("web3_tags", [])],
+    "dailyremote": [(fetch_page, "https://dailyremote.com/remote-software-development-jobs-in-" + CFG["country"].lower().replace(" ", "-"), parse_dailyremote)],
+    "hackernews": [(fetch_hn, "https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=6", parse_hn)],
+    "builtin": [(fetch_page, "https://builtin.com/jobs?country=" + x, parse_builtin) for x in CFG.get("builtin_country", [])],
+    "hr.am": [(fetch_page, "https://www.hr.am/en/search-posting?q=" + urllib.parse.quote(q), parse_hram) for q in CFG.get("search_words", []) if "." not in q],
+    "ijob.am": [(fetch_page, "https://ijob.am/job-category/information-technology/", parse_ijob)],
+    "greenhouse": [(fetch, f"https://boards-api.greenhouse.io/v1/boards/{c}/jobs", on_board(c)) for c in CFG.get("greenhouse", [])],
+    "lever": [(fetch, f"https://api.lever.co/v0/postings/{c}?mode=json", named(parse_lever, c)) for c in CFG.get("lever", [])],
+    "ashby": [(fetch, f"https://api.ashbyhq.com/posting-api/job-board/{c}", named(parse_ashby, c)) for c in CFG.get("ashby", [])],
+    "careerpages": [(fetch_page, c["url"], career_page(c)) for c in CFG.get("career_pages", [])],
 }
-SOURCES = {k: v for k, v in SOURCES.items() if k not in CFG.get("skip_sources", [])}
+PAUSE = {"greenhouse": .3, "ashby": .3, "lever": 1, "careerpages": 0}   # seconds between requests, 1.5 elsewhere
+MAY_BE_EMPTY = {"greenhouse", "lever", "ashby", "careerpages", "workable", "hr.am", "builtin"}
+SOURCES = {k: v for k, v in SOURCES.items() if v and k not in CFG.get("skip_sources", [])}
 HOSTS = sorted({urllib.parse.urlsplit(u).hostname for s in SOURCES.values() for _, u, _ in s})
 
 def collect(name):
     jobs, errors = {}, []
     for n, (get, url, parse) in enumerate(SOURCES[name]):
         if n:
-            time.sleep(1.5)
+            time.sleep(PAUSE.get(name, 1.5))
         try:
             found = parse(get(url))
-            if not found:
+            if not found and name not in MAY_BE_EMPTY:
                 errors.append(f"{name}: no jobs found at {url} (page layout may have changed)")
         except FetchError as e:
             errors.append(f"{name}: {e}")
-            if "network settings" in str(e):
+            if re.search("network settings|HTTP 429", str(e)):
                 break
             continue
         except Exception as e:
@@ -255,8 +428,20 @@ def rx(key):
 
 ROLE, MINE, NOT_ROLE, OTHER, FLAG = map(rx, ("role_titles", "my_stack", "skip_titles", "other_stacks", "flag_phrases"))
 HOME = CFG["country"]
-OPEN = re.compile(rf"\b{re.escape(HOME)}\b|worldwide|\bworld\b|anywhere|global|all countries|international|\bany\b", re.I)
-REGION = re.compile(r"\b(europe|emea|asia|apac|cis|caucasus|eurasia|remote)\b", re.I)
+ELSEWHERE = re.compile("|".join(CFG.get("skip_title_places", [])) or r"(?!)")
+HOME_RX = re.compile("|".join(rf"\b{re.escape(x)}\b" for x in [HOME, *CFG.get("home_cities", [])]), re.I)
+OPEN = re.compile(rf"{HOME_RX.pattern}|worldwide|\bworld\b|anywhere|global|all countries|international|\bany\b", re.I)
+REGION = re.compile(r"(remote|fully|only|europe|european union|eu|eea|emea|asia|apac|cis|caucasus|eurasia|[\s.:]|\bin\b|\d)+", re.I)
+WIDE = re.compile(r"\b(emea|europe|cis|caucasus|eurasia)\b", re.I)
+
+def maybe_open(loc, source):
+    """True when a location could include HOME: only regions named, or a wide region among several places."""
+    parts = [x for x in re.split(r"[,;/|()\[\]–—&+-]+|\bor\b|\band\b", loc) if x.strip()]
+    if all(REGION.fullmatch(x.strip()) for x in parts):
+        return True
+    if source == "RemoteYeah":          # it lists the continent of each allowed country, so named countries are the limit
+        return False
+    return any(WIDE.search(x) and REGION.fullmatch(x.strip()) for x in parts)
 
 def judge(j):
     """Return (group, reason): 'good', 'check' (eligibility unclear) or 'no'."""
@@ -271,15 +456,17 @@ def judge(j):
     if len(j["body"]) > 400 and not MINE.search(about):
         return "no", "your stack isn't in the posting"
     loc = j["location"]
-    if loc.startswith("On-site") and HOME not in loc:
-        return "no", f"on-site or hybrid outside {HOME}"
+    if loc.startswith("On-site"):
+        return ("good", "") if HOME_RX.search(loc) else ("no", f"on-site or hybrid outside {HOME}")
     if re.search(r"\bhybrid\b|\bon-?site\b", t, re.I) and not j["local"]:
         return "no", f"on-site or hybrid outside {HOME}"
+    if ELSEWHERE.search(t):
+        return "no", "title names another country"
     if j["local"]:
         return ("good", "") if "(remote)" not in loc else ("check", "remote job on staff.am")
     if OPEN.search(loc):
         return "good", ""
-    if not loc or REGION.search(loc):
+    if not loc or maybe_open(loc, j["source"]):
         return "check", f"{HOME} not confirmed"
     return "no", "limited to " + (loc if len(loc) < 60 else f"{loc.count(',') + 1} countries without {HOME}")
 
@@ -294,7 +481,10 @@ def notes(j):
         out.append("other stack in title")
     return "; ".join(out)
 
-DETAILS = {"RemoteYeah": 1.0, "Djinni": 1.0}   # boards whose lists lack dates or locations: seconds between job pages
+DETAILS = {"RemoteYeah": 1.0, "Djinni": 1.0, "DailyRemote": 1.0, "Greenhouse": .3}   # lists lack date, location or text: seconds between job pages
+
+def greenhouse_text(j):
+    return html.unescape(json.loads(fetch(f"https://boards-api.greenhouse.io/v1/boards/{j['board']}/jobs/{j['id']}"))["content"])
 
 def add_details(jobs):
     """Fill in date, location and text from the job pages of one board. Returns a problem or None."""
@@ -303,6 +493,9 @@ def add_details(jobs):
         if n:
             time.sleep(DETAILS[j["source"]])
         try:
+            if j["source"] == "Greenhouse":
+                j["body"] = text_of(greenhouse_text(j))
+                continue
             found = ld_postings(fetch_page(j["url"]))
         except FetchError as e:
             failed += 1
@@ -317,11 +510,15 @@ def add_details(jobs):
             if not j["location"]:
                 j["location"] = posting_location(p)
 
+def job_key(j):
+    company = re.sub(r"\b(inc|llc|ltd|gmbh|limited|corp|co)\b\.?", "", j["company"].lower())
+    return re.sub(r"[^\w|]", "", company + "|" + j["title"].lower()) if j["company"] else j["url"]
+
 def dedupe(jobs):
     """Same company and title on several boards: keep the first, note the others."""
     by = {}
     for j in jobs:
-        key = re.sub(r"\W", "", (j["company"] + "|" + j["title"]).lower()) if j["company"] else j["url"]
+        key = job_key(j)
         if key in by and by[key]["url"] != j["url"]:
             by[key].setdefault("also", []).append(j["url"])
         else:
@@ -339,19 +536,19 @@ def cmd_search(a):
     if bad:
         sys.exit(f"Unknown source {bad}. Choose from: {', '.join(SOURCES)}")
     seen, now = load(SEEN, {}), datetime.now(UTC)
-    with cf.ThreadPoolExecutor(8) as ex:
+    with cf.ThreadPoolExecutor(len(names)) as ex:
         results = dict(zip(names, ex.map(collect, names)))
     groups, counts, errors = {"good": [], "check": [], "no": []}, {}, []
     for n, (jobs, errs) in results.items():
         errors += errs
-        fresh = [j for j in jobs if (a.all or j["url"] not in seen) and not (j["posted"] and j["posted"] < now - timedelta(days=a.days))]
+        fresh = [j for j in jobs if (a.all or not (j["url"] in seen or job_key(j) in seen)) and not (j["posted"] and j["posted"] < now - timedelta(days=a.days))]
         counts[n] = (len(jobs), len(fresh))
         for j in fresh:
             g, j["why"] = judge(j)
             groups[g].append(j)
     thin = {}
     for j in groups["good"] + groups["check"]:
-        if j["source"] in DETAILS and not (j["posted"] and j["location"]):
+        if j["source"] in DETAILS and not (j["posted"] and j["location"] and (j["body"] or j["source"] != "Greenhouse")):
             thin.setdefault(j["source"], []).append(j)
     with cf.ThreadPoolExecutor(8) as ex:
         errors += [e for e in ex.map(add_details, thin.values()) if e]
@@ -364,6 +561,13 @@ def cmd_search(a):
         groups[g].append(j)
     for g in groups:
         groups[g] = dedupe(groups[g])
+    listed = {job_key(j) for j in groups["good"]}
+    groups["check"] = [j for j in groups["check"] if job_key(j) not in listed]
+    if not any(jobs for jobs, _ in results.values()):
+        sys.exit("Nothing could be read, so the previous results were kept.\n" + "\n".join("- " + e for e in errors))
+    for j in groups["no"]:
+        if j["source"] != "Himalayas":
+            j["body"] = ""
     LAST.write_text(json.dumps({"at": now.isoformat(), "jobs": groups}, default=str, ensure_ascii=False, indent=1))
 
     print(f"# Direct job search, {now:%Y-%m-%d %H:%M} UTC\n")
@@ -394,9 +598,9 @@ def cmd_mark_seen(_):
     now = datetime.now(UTC)
     seen = {u: d for u, d in load(SEEN, {}).items() if when(d) > now - timedelta(days=90)}
     before = len(seen)
-    for g in last["jobs"].values():
+    for name, g in last["jobs"].items():
         for j in g:
-            for u in [j["url"], *j.get("also", [])]:
+            for u in [*([job_key(j)] if name != "no" else []), j["url"], *j.get("also", [])]:
                 seen.setdefault(u, now.isoformat())
     SEEN.write_text(json.dumps(seen, indent=0))
     print(f"{len(seen) - before} new links remembered, {len(seen)} in total.")

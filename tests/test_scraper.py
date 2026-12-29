@@ -42,7 +42,44 @@ class Parsers(unittest.TestCase):
                                '<a class="job-card-tag-location">🌍 Worldwide</a></article>')[0]
         self.assertEqual((r["title"], r["company"], r["location"]), ("Dev", "Acme", "Worldwide"))
 
+    def test_company_boards(self):
+        g = S.on_board("acme")(json.dumps({"jobs": [{"id": 7, "title": "Dev", "company_name": "Acme", "location": {"name": "Remote"},
+                               "absolute_url": "https://acme.example/jobs?gh_jid=7&utm=x", "first_published": "2026-12-01T00:00:00Z"}]}))[0]
+        self.assertEqual((g["url"], g["board"], g["id"]), ("https://acme.example/jobs?gh_jid=7", "acme", 7))
+        a = S.named(S.parse_ashby, "acme")(json.dumps({"jobs": [
+            {"title": "A", "jobUrl": "https://jobs.ashbyhq.com/acme/1", "location": "Europe", "isRemote": True},
+            {"title": "B", "jobUrl": "https://jobs.ashbyhq.com/acme/2", "location": "Oslo", "isRemote": False}]}))
+        self.assertEqual([(x["company"], x["location"]) for x in a], [("acme", "Europe"), ("acme", "On-site or hybrid: Oslo")])
+        l = S.parse_lever(json.dumps([{"text": "Dev", "hostedUrl": "https://jobs.lever.co/a/1", "createdAt": 1767225600000,
+                                       "workplaceType": "remote", "categories": {"location": "Spain", "allLocations": ["Spain", "Italy"]}}]))[0]
+        self.assertEqual((l["location"], l["posted"].year), ("Spain, Italy", 2026))
+
+    def test_hacker_news(self):
+        h = {"story_id": 1, "created_at": "2026-12-01T00:00:00Z"}
+        r = S.parse_hn(json.dumps({"hits": [
+            {**h, "parent_id": 1, "objectID": "5", "comment_text": "Acme | Backend Engineer | REMOTE (EU)<p>Text"},
+            {**h, "parent_id": 1, "objectID": "6", "comment_text": "Beta | Backend Engineer | Oslo"},
+            {**h, "parent_id": 5, "objectID": "7", "comment_text": "Reply | Engineer | remote"}]}))
+        self.assertEqual([(x["title"], x["company"], x["location"], x["url"]) for x in r],
+                         [("Backend Engineer", "Acme", "REMOTE (EU)", "https://news.ycombinator.com/item?id=5")])
+
+    def test_career_page(self):
+        r = S.career_page({"company": "Acme", "url": "https://acme.example/careers", "link": "/careers/v/"})(
+            '<a href="/careers/v/1-dev">Dev</a><a href="/about">Developers</a>')
+        self.assertEqual([(x["title"], x["url"]) for x in r], [("Dev", "https://acme.example/careers/v/1-dev")])
+
 class Rules(unittest.TestCase):
+    def test_regions(self):
+        for loc, source, want in (("Remote", "Ashby", True), ("Remote - EMEA", "Ashby", True), ("Remote, Spain", "Ashby", False),
+                                  ("US Remote", "Ashby", False), ("Remote (Americas or Europe)", "Hacker News", True),
+                                  ("Europe, Poland", "RemoteYeah", False)):
+            self.assertEqual(S.maybe_open(loc, source), want, loc)
+
+    def test_repeat_on_another_board_has_same_key(self):
+        a, b = j(title="Backend Engineer"), j(title="Backend engineer")
+        a["company"], b["company"] = "Acme Inc.", "ACME"
+        self.assertEqual(S.job_key(a), S.job_key(b))
+
     def test_location(self):
         for loc, want in (("Worldwide", "good"), (f"Japan, {HOME}", "good"), ("", "check"), ("Europe", "check"), ("Japan", "no"),
                           ("On-site or hybrid: Japan", "no")):
