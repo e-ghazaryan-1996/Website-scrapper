@@ -11,7 +11,7 @@ What to look for is set in config.json (copy config.example.json).
 Needs beautifulsoup4 and lxml. Prefers official APIs and RSS feeds, sends one request
 at a time per site, identifies itself honestly, and obeys robots.txt for web pages.
 """
-import argparse, concurrent.futures as cf, html, json, re, sys, time
+import argparse, concurrent.futures as cf, html, json, math, re, sys, time
 import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -42,15 +42,17 @@ def network_reason(host, e):
         return f"{host} is not allowed by this environment's network settings"
     return f"{host}: {e}"
 
-def fetch(url):
+def fetch(url, tries=2):
     host = urllib.parse.urlsplit(url).hostname
-    for attempt in (1, 2):
+    for attempt in range(1, tries + 1):
         try:
             return _open(url)
         except urllib.error.HTTPError as e:
-            if e.code in (429, 502, 503, 504) and attempt == 1:
+            if e.code in (429, 502, 503, 504) and attempt < tries:
                 wait = e.headers.get("Retry-After", "")
-                time.sleep(min(int(wait), 30) if wait.isdigit() else 5)
+                if wait.isdigit() and int(wait) > 120:      # a used-up quota, not a short pause
+                    raise FetchError(f"{host} answered HTTP {e.code}, asks to wait {int(wait) // 60} minutes")
+                time.sleep(min(int(wait), 60) if wait.isdigit() and int(wait) else 30 if e.code == 429 else 5)
                 continue
             raise FetchError(f"{host} answered HTTP {e.code}")
         except OSError as e:
@@ -240,13 +242,14 @@ def parse_cryptojobs(t):
 
 def parse_web3(t):
     out = []
-    for p in ld_postings(t):
-        company = (p.get("hiringOrganization") or {}).get("name")
-        page = next((a["href"] for a in BeautifulSoup(t, "lxml").select("a[href]")
-                     if re.search(r"/\d+$", a["href"]) and a.get_text(" ", strip=True) == p["title"]), None)
-        if page:
-            out.append(job("Web3 Career", p["title"], company, urllib.parse.urljoin("https://web3.career", page),
-                           posting_location(p), p.get("datePosted"), p.get("description")))
+    for r in BeautifulSoup(t, "lxml").select("tr[data-jobid]"):
+        title, comp, date = r.select_one("h2"), r.select_one("h3"), r.select_one("time[datetime]")
+        link = r.get("data-link") or (title and title.find_parent("a") or {}).get("href")
+        if title and link:
+            out.append(job("Web3 Career", title.get_text(" ", strip=True), comp.get_text(" ", strip=True) if comp else "",
+                           urllib.parse.urljoin("https://web3.career", link),
+                           ", ".join(a.get_text(" ", strip=True) for a in r.select(".job-location-mobile a")), date["datetime"] if date else None,
+                           tags=" ".join(a.get_text(" ", strip=True) for a in r.select(".cell-tags a"))))
     return out
 
 def ago(text):
@@ -361,6 +364,22 @@ def fetch_hn(url):
     story = next(h["objectID"] for h in hits if "who is hiring" in h["title"].lower())
     return fetch(f"https://hn.algolia.com/api/v1/search_by_date?tags=comment,story_{story}&hitsPerPage=1000")
 
+WINDOW = {"days": 3}   # set by search --days
+
+def fetch_workable(url, pages=3):
+    """Recent jobs, a few pages per query. Its request limit is tight, so this waits and retries more than elsewhere."""
+    url += f"&day_range={max(1, math.ceil(WINDOW['days']))}"
+    jobs, token = [], ""
+    for n in range(pages):
+        if n:
+            time.sleep(PAUSE["workable"])
+        d = json.loads(fetch(url + (token and "&pageToken=" + urllib.parse.quote(token)), tries=5))
+        jobs += d["jobs"]
+        token = d.get("nextPageToken")
+        if not token:
+            break
+    return json.dumps({"jobs": jobs})
+
 HIM = "https://himalayas.app/jobs/api/search?country={}&sort=recent&q="
 RY = "https://remoteyeah.com/remote-{}jobs-in-{}"
 WWR = "https://weworkremotely.com/categories/remote-{}-programming-jobs.rss"
@@ -375,8 +394,9 @@ SOURCES = {
     "wwr": [(fetch, WWR.format(x), parse_wwr) for x in CFG["wwr_categories"]],
     "jobicy": [(fetch, "https://jobicy.com/api/jobs?count=200&industry=engineering", parse_jobicy)],
     "remoteok": [(fetch, "https://remoteok.com/api", parse_remoteok)],
-    "workable": [(fetch, f"https://jobs.workable.com/api/v1/jobs?location={urllib.parse.quote(CFG['country'])}&query=" + urllib.parse.quote(q), parse_workable)
-                 for q in CFG.get("search_words", [])],
+    "workable": [(fetch_workable, "https://jobs.workable.com/api/v1/jobs?" + q, parse_workable)     # all jobs at home, then remote ones anywhere
+                 for q in ["location=" + urllib.parse.quote(CFG["country"]),
+                           *("workplace=remote&query=" + urllib.parse.quote(q) for q in CFG.get("workable_remote_queries", []))]],
     "remotefirstjobs": [(fetch, "https://remotefirstjobs.com/api/search-jobs?query=" + urllib.parse.quote(q), parse_remotefirst)
                         for q in CFG["himalayas_queries"]],
     "workingnomads": [(fetch, "https://www.workingnomads.com/api/exposed_jobs/", parse_nomads)],
@@ -393,7 +413,7 @@ SOURCES = {
     "ashby": [(fetch, f"https://api.ashbyhq.com/posting-api/job-board/{c}", named(parse_ashby, c)) for c in CFG.get("ashby", [])],
     "careerpages": [(fetch_page, c["url"], career_page(c)) for c in CFG.get("career_pages", [])],
 }
-PAUSE = {"greenhouse": .3, "ashby": .3, "lever": 1, "careerpages": 0}   # seconds between requests, 1.5 elsewhere
+PAUSE = {"workable": 15, "greenhouse": .3, "ashby": .3, "lever": 1, "careerpages": 0}   # seconds between requests, 1.5 elsewhere
 MAY_BE_EMPTY = {"greenhouse", "lever", "ashby", "careerpages", "workable", "hr.am", "builtin"}
 SOURCES = {k: v for k, v in SOURCES.items() if v and k not in CFG.get("skip_sources", [])}
 HOSTS = sorted({urllib.parse.urlsplit(u).hostname for s in SOURCES.values() for _, u, _ in s})
@@ -434,6 +454,10 @@ OPEN = re.compile(rf"{HOME_RX.pattern}|worldwide|\bworld\b|anywhere|global|all c
 REGION = re.compile(r"(remote|fully|only|europe|european union|eu|eea|emea|asia|apac|cis|caucasus|eurasia|[\s.:]|\bin\b|\d)+", re.I)
 WIDE = re.compile(r"\b(emea|europe|cis|caucasus|eurasia)\b", re.I)
 
+SAYS_OPEN = re.compile(rf"{HOME_RX.pattern}|\b(work|working|remote|remotely|hire|hiring|based|located|live|candidates)\b[^.]{{0,40}}"
+                       r"\b(anywhere(?! in (the )?(US|U\.S|United States|UK|Canada|LATAM|Latin|India|Brazil|Mexico))|worldwide|globally|any country|any location)\b"
+                       r"|\banywhere in the world\b", re.I)
+
 def maybe_open(loc, source):
     """True when a location could include HOME: only regions named, or a wide region among several places."""
     parts = [x for x in re.split(r"[,;/|()\[\]–—&+-]+|\bor\b|\band\b", loc) if x.strip()]
@@ -468,6 +492,9 @@ def judge(j):
         return "good", ""
     if not loc or maybe_open(loc, j["source"]):
         return "check", f"{HOME} not confirmed"
+    said = SAYS_OPEN.search(j["body"]) if j["source"] == "Workable" else None    # its location is often just the company's office
+    if said:
+        return "check", f"listed under {loc[:60]}, but the posting says: {said.group(0)}"
     return "no", "limited to " + (loc if len(loc) < 60 else f"{loc.count(',') + 1} countries without {HOME}")
 
 def notes(j):
@@ -481,7 +508,9 @@ def notes(j):
         out.append("other stack in title")
     return "; ".join(out)
 
-DETAILS = {"RemoteYeah": 1.0, "Djinni": 1.0, "DailyRemote": 1.0, "Greenhouse": .3}   # lists lack date, location or text: seconds between job pages
+DETAILS = {"RemoteYeah": 1.0, "Djinni": 1.0, "DailyRemote": 1.0, "Web3 Career": 1.0, "Greenhouse": .3}   # lists lack date, location or text: seconds between job pages
+
+NEEDS_TEXT = {"Greenhouse", "Web3 Career"}   # open the job page even when the list shows a date and place
 
 def greenhouse_text(j):
     return html.unescape(json.loads(fetch(f"https://boards-api.greenhouse.io/v1/boards/{j['board']}/jobs/{j['id']}"))["content"])
@@ -506,6 +535,9 @@ def add_details(jobs):
             p = found[0]
             j["company"] = j["company"] or (p.get("hiringOrganization") or {}).get("name") or ""
             j["body"] = text_of(p.get("description")) or j["body"]
+            if j["source"] == "Web3 Career":       # its list shows the last refresh and often just "Remote"
+                j["posted"] = when(p.get("datePosted")) or j["posted"]
+                j["location"] = ld_places(p, "applicantLocationRequirements") or j["location"]
             j["posted"] = j["posted"] or when(p.get("datePosted"))
             if not j["location"]:
                 j["location"] = posting_location(p)
@@ -535,6 +567,7 @@ def cmd_search(a):
     bad = [n for n in names if n not in SOURCES]
     if bad:
         sys.exit(f"Unknown source {bad}. Choose from: {', '.join(SOURCES)}")
+    WINDOW["days"] = a.days
     seen, now = load(SEEN, {}), datetime.now(UTC)
     with cf.ThreadPoolExecutor(len(names)) as ex:
         results = dict(zip(names, ex.map(collect, names)))
@@ -548,7 +581,7 @@ def cmd_search(a):
             groups[g].append(j)
     thin = {}
     for j in groups["good"] + groups["check"]:
-        if j["source"] in DETAILS and not (j["posted"] and j["location"] and (j["body"] or j["source"] != "Greenhouse")):
+        if j["source"] in DETAILS and not (j["posted"] and j["location"] and (j["body"] or j["source"] not in NEEDS_TEXT)):
             thin.setdefault(j["source"], []).append(j)
     with cf.ThreadPoolExecutor(8) as ex:
         errors += [e for e in ex.map(add_details, thin.values()) if e]

@@ -54,6 +54,28 @@ class Parsers(unittest.TestCase):
                                        "workplaceType": "remote", "categories": {"location": "Spain", "allLocations": ["Spain", "Italy"]}}]))[0]
         self.assertEqual((l["location"], l["posted"].year), ("Spain, Italy", 2026))
 
+    def test_web3_rows(self):
+        r = S.parse_web3('<table><tr data-jobid="7" data-link="/dev-acme/7"><td><a href="/dev-acme/7"><h2> Dev </h2></a><h3>Acme</h3>'
+                         '<span class="job-location-mobile"><a>Remote</a></span><time datetime="2027-01-01 18:01:55+07:00">2h</time></td>'
+                         '<td class="cell-tags"><a>react</a></td></tr></table>')[0]
+        self.assertEqual((r["title"], r["company"], r["url"], r["location"], r["tags"], r["posted"].hour),
+                         ("Dev", "Acme", "https://web3.career/dev-acme/7", "Remote", "react", 18))
+
+    def test_workable_remote_pages(self):
+        pages = [json.dumps({"jobs": [{"id": 1}], "nextPageToken": "a+b"}), json.dumps({"jobs": [{"id": 2}]})]
+        with mock.patch.object(S, "fetch", side_effect=pages) as f, mock.patch.object(S.time, "sleep"):
+            self.assertEqual(len(json.loads(S.fetch_workable("https://x.example/jobs?query=q"))["jobs"]), 2)
+        self.assertIn("query=q&day_range=3", f.call_args_list[0].args[0])
+        self.assertTrue(f.call_args_list[1].args[0].endswith("&pageToken=a%2Bb"))
+
+    def test_workable_office_location(self):
+        def group(body, loc="Athens, Greece"):
+            return S.judge({**j(loc=loc, body=body), "source": "Workable"})[0]
+        self.assertEqual(group("You can work from anywhere in the world."), "check")
+        self.assertEqual(group("Work from anywhere in the US."), "no")
+        self.assertEqual(group("Join our Athens team."), "no")
+        self.assertEqual(group("Work from anywhere.", "On-site or hybrid: Athens, Greece"), "no")
+
     def test_hacker_news(self):
         h = {"story_id": 1, "created_at": "2026-12-01T00:00:00Z"}
         r = S.parse_hn(json.dumps({"hits": [
