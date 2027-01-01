@@ -29,6 +29,7 @@ python3 -m unittest discover tests
 - It doesn't run JavaScript, so careers pages that build their list in the browser can't be read.
 - Himalayas refuses scripts on its job pages, so `read` shows the text its API sent in the last search.
 - Remotive is left out: its robots.txt disallows the API path and the public feed is small and old.
+- Workable lists a remote job under one place, often the company's office. Jobs listed elsewhere are shown only when their text says they accept any country, and always as "check".
 - Some boards show no posting date. Their jobs are listed until you use `mark-seen`.
 - It doesn't read sites that forbid or block scraping, such as LinkedIn, Indeed, Glassdoor and hh.ru.
 - "Worldwide" labels on job boards are often wrong, so check the posting itself.
